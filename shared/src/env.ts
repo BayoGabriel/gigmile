@@ -11,12 +11,19 @@ export const EnvSchema = z.object({
   KAFKA_CLIENT_ID: z.string().min(1),
   KAFKA_PAYMENTS_TOPIC: z.string().min(1),
   KAFKA_PAYMENTS_DLQ_TOPIC: z.string().min(1),
+  KAFKA_PRODUCER_QUEUE_MAX: z.coerce.number().int().positive().default(50000),
+  KAFKA_PRODUCER_MAX_RETRIES: z.coerce.number().int().nonnegative().default(6),
+  KAFKA_PRODUCER_BASE_BACKOFF_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(50),
   REDIS_URL: z.string().min(1).optional(),
   API_PORT: z.coerce.number().int().positive().default(3000),
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(1),
   WORKER_MAX_RETRIES: z.coerce.number().int().positive().default(8),
   INGEST_DEDUP_TTL_SECONDS: z.coerce.number().int().positive().default(86400),
-  LOG_LEVEL: z.string().min(1).default("info")
+  LOG_LEVEL: z.string().min(1).default("info"),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

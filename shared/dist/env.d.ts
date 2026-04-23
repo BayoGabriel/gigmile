@@ -10,6 +10,9 @@ export declare const EnvSchema: z.ZodObject<{
     KAFKA_CLIENT_ID: z.ZodString;
     KAFKA_PAYMENTS_TOPIC: z.ZodString;
     KAFKA_PAYMENTS_DLQ_TOPIC: z.ZodString;
+    KAFKA_PRODUCER_QUEUE_MAX: z.ZodDefault<z.ZodNumber>;
+    KAFKA_PRODUCER_MAX_RETRIES: z.ZodDefault<z.ZodNumber>;
+    KAFKA_PRODUCER_BASE_BACKOFF_MS: z.ZodDefault<z.ZodNumber>;
     REDIS_URL: z.ZodOptional<z.ZodString>;
     API_PORT: z.ZodDefault<z.ZodNumber>;
     WORKER_CONCURRENCY: z.ZodDefault<z.ZodNumber>;
@@ -27,6 +30,9 @@ export declare const EnvSchema: z.ZodObject<{
     KAFKA_CLIENT_ID: string;
     KAFKA_PAYMENTS_TOPIC: string;
     KAFKA_PAYMENTS_DLQ_TOPIC: string;
+    KAFKA_PRODUCER_QUEUE_MAX: number;
+    KAFKA_PRODUCER_MAX_RETRIES: number;
+    KAFKA_PRODUCER_BASE_BACKOFF_MS: number;
     API_PORT: number;
     WORKER_CONCURRENCY: number;
     WORKER_MAX_RETRIES: number;
@@ -44,6 +50,9 @@ export declare const EnvSchema: z.ZodObject<{
     KAFKA_PAYMENTS_TOPIC: string;
     KAFKA_PAYMENTS_DLQ_TOPIC: string;
     POSTGRES_POOL_MAX?: number | undefined;
+    KAFKA_PRODUCER_QUEUE_MAX?: number | undefined;
+    KAFKA_PRODUCER_MAX_RETRIES?: number | undefined;
+    KAFKA_PRODUCER_BASE_BACKOFF_MS?: number | undefined;
     REDIS_URL?: string | undefined;
     API_PORT?: number | undefined;
     WORKER_CONCURRENCY?: number | undefined;

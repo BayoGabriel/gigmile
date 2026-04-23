@@ -1,111 +1,269 @@
-# Payment ingestion + repayment system notes
+# Payment Ingestion + Repayment System Architecture
 
-## Assumptions
+## System Overview
 
-- Customers may or may not exist at payment time. The worker will create a customer row with defaults if missing, to avoid dropping payments.
-- Ingestion idempotency at API level is best-effort. Correctness is guaranteed at the worker level with database-enforced uniqueness on `payments.transaction_reference`.
-- The API and worker run as separate services and scale independently.
-- Kafka is configured for at-least-once delivery; idempotent processing ensures correctness under retries and rebalances.
+This system processes payment events through an API → Kafka → Worker → PostgreSQL pipeline. It is designed for high-throughput ingestion with at-least-once delivery semantics and idempotent processing at the database layer.
 
-## Architecture overview
+* **API Service**: Receives payment events, validates them, performs best-effort deduplication, and publishes to Kafka.
+* **Worker Service**: Consumes events from Kafka, processes them inside database transactions, and updates customer balances.
+* **Kafka**: Acts as the event backbone with at-least-once delivery guarantees.
+* **PostgreSQL**: Source of truth for payments and customer balances.
 
-- **API service** accepts `POST /payments`, validates payload, rejects non-`COMPLETE`, performs best-effort de-duplication using Redis (optional), publishes to Kafka topic `payments.received` keyed by `customer_id`, and returns `202`.
-- **Worker service** consumes `payments.received` as a consumer group, processes each event inside a PostgreSQL transaction, enforces idempotency via a unique constraint on `transaction_reference`, and updates customer balances atomically.
+---
 
-## Kafka topic + partitioning decisions
+## Core Assumptions
 
-- Topic: `payments.received`
-- Partition key: `customer_id`
-- Reasoning:
-  - Ordering is guaranteed per partition, therefore per `customer_id`.
-  - Horizontal scaling is achieved by adding partitions and scaling consumer replicas in the same group.
-  - Using `customer_id` prevents cross-customer hot-spotting from affecting ordering within a customer.
+* Customers may not exist at the time of payment ingestion. The worker creates a customer record with default values if missing.
+* API-level idempotency is best-effort only; correctness is enforced at the database level.
+* Kafka operates in at-least-once mode; duplicates are expected and handled safely downstream.
+* The system is designed for horizontal scaling via Kafka partitions and worker replicas.
 
-## Idempotency strategy
+---
 
-- **Authoritative**: PostgreSQL uniqueness on `payments.transaction_reference`.
-- Worker processing inserts a `payments` row and updates `customers` in the same transaction. If the insert fails with a unique violation, the worker treats it as already-processed and commits.
-- **Best-effort at ingestion**: Redis `SET NX` on `ingest:<transaction_reference>` with TTL. If the key exists, the API returns `202` without producing, reducing Kafka/DB load.
+## Data Flow
 
-## Concurrency + consistency
+### 1. API Service (`POST /payments`)
 
-- Each consumed payment is processed in a single DB transaction with:
-  - `INSERT INTO payments ... ON CONFLICT DO NOTHING` (or error-handled unique insert)
-  - `UPDATE customers SET amount_paid = amount_paid + $amount, outstanding_balance = GREATEST(outstanding_balance - $amount, 0)`
-- Partitioning by `customer_id` ensures that for a single customer, events are processed in order by a single consumer instance at a time within the same consumer group.
-- Even if duplicates or reprocessing occurs, the unique constraint ensures no double-credit.
+* Validates incoming payload.
+* Rejects payments where `payment_status !== COMPLETE`.
+* Performs optional Redis-based deduplication using:
 
-## Failure handling, retries, DLQ
+  * `SET NX ingest:<transaction_reference>`
+* Publishes valid events to Kafka topic: `payments.received`
+* Message key: `customer_id`
+* Returns `202 Accepted` regardless of downstream processing state.
 
-- The worker uses at-least-once processing.
-- On transient errors, the worker retries with exponential backoff in-process.
-- After `WORKER_MAX_RETRIES`, the message is published to `payments.received.dlq` with the last error attached in headers and the original payload preserved.
-- Offsets are committed only after successful processing or after DLQ publish succeeds.
+---
 
-## Performance + scaling considerations
+### 2. Kafka Layer
 
-- API:
-  - No database writes in request lifecycle.
-  - Kafka producer uses batching + compression.
-  - Redis de-dup reduces duplicate traffic.
-- Worker:
-  - Consumer runs with controlled concurrency per partition; scaling is done by increasing partitions and adding worker replicas.
-  - PostgreSQL connection pooling configured for high throughput.
-- Database:
-  - Indexes on `payments(transaction_reference)` unique, and `payments(customer_id, transaction_date)` for query patterns.
+* Topic: `payments.received`
+* Partition key: `customer_id`
+* Ensures ordering per customer via partition affinity.
+* Enables horizontal scaling of consumers.
+
+---
+
+### 3. Worker Service
+
+* Consumes `payments.received` as part of a consumer group.
+* Processes each event inside a PostgreSQL transaction.
+* Updates:
+
+  * `payments` table
+  * `customers` table balance fields
+* Ensures idempotency via:
+
+  * Unique constraint on `payments.transaction_reference`
+
+If a duplicate transaction is encountered, it is safely ignored.
+
+---
+
+## Idempotency Strategy
+
+Correctness is guaranteed through the database.
+
+### Primary Mechanism
+
+* `UNIQUE(transaction_reference)` constraint on `payments`
+
+### Worker Behavior
+
+* Insert payment record inside a transaction.
+* If conflict occurs, treat as already processed.
+* Prevent double updates to customer balances.
+
+### API Optimization (Best Effort Only)
+
+* Redis `SET NX ingest:<transaction_reference>` with TTL.
+* Prevents duplicate event publishing in normal conditions.
+
+---
+
+## Consistency Model
+
+* System is **at-least-once delivery**.
+* Duplicate events are expected.
+* Exactly-once semantics are not guaranteed.
+* Correctness is enforced via:
+
+  * database constraints
+  * transactional worker processing
+
+---
+
+## Failure Handling
+
+### Worker
+
+* Retries transient failures using exponential backoff (in-process).
+* After max retries:
+
+  * Event is published to `payments.received.dlq`.
+  * Original payload is preserved.
+* Kafka offset is committed only after:
+
+  * successful processing OR
+  * successful DLQ publishing
+
+---
+
+## Kafka Design Decisions
+
+* Partition key: `customer_id`
+
+### Guarantees
+
+* Per-customer ordering.
+* Single consumer processing per partition at a time.
+
+### Scaling
+
+* Increase partitions + worker replicas for throughput.
+
+---
+
+## Database Design
+
+* Primary table: `payments`
+* Unique constraint: `transaction_reference`
+
+### Transactional Updates
+
+* Payment insert and customer update occur in a single transaction.
+
+### Customer Fields Updated
+
+* `amount_paid`
+* `outstanding_balance`
+
+### Indexes
+
+* `payments(transaction_reference)` (unique)
+* `payments(customer_id, transaction_date)`
+
+---
+
+## Concurrency Model
+
+* Each Kafka message is processed inside a single DB transaction.
+* Kafka partitioning ensures per-customer ordering.
+* Worker guarantees atomicity of payment + balance update.
+
+---
+
+## Performance Considerations
+
+### API
+
+* No database writes during request lifecycle.
+* Kafka producer used for async ingestion.
+* Redis reduces duplicate traffic.
+
+### Worker
+
+* Consumer group scaling via partitions.
+* Controlled concurrency per partition.
+* PostgreSQL connection pooling used for throughput.
+
+### Database
+
+* Primary scalability constraint under high write load.
+
+---
 
 ## Observability
 
-- Structured JSON logs (pino).
-- Metrics via Prometheus endpoint `/metrics` (API + worker) covering:
-  - request counts/latency
-  - Kafka produce/consume counts
-  - processing latency
-  - failures + DLQ count
-- Health endpoints:
-  - `/healthz` liveness
-  - `/readyz` readiness (Kafka + DB + Redis connectivity)
-- Kafka consumer lag should be monitored using broker tooling (e.g., Burrow, Confluent Control Center) or Prometheus exporters.
+* Structured JSON logs (pino).
+* Metrics exposed via `/metrics`:
 
-## Security + validation
+  * request counts
+  * Kafka produce/consume rates
+  * processing latency
+  * failure and DLQ counts
 
-- Strict schema validation (Zod).
-- Only `payment_status=COMPLETE` accepted.
-- Payloads with invalid date/amount/reference rejected with 400.
-- Optional API rate limiting using Redis-backed token bucket.
+### Health Endpoints
 
-## Local setup
+* `/healthz` → liveness
+* `/readyz` → readiness checks for dependencies
 
-1. Copy env:
-   - `copy .env.example .env`
-2. Start everything:
-   - `docker compose up --build`
-3. API:
-   - `POST http://localhost:3000/payments`
+Kafka lag is monitored externally via broker tooling or exporters.
+
+---
+
+## Security & Validation
+
+* Strict schema validation using Zod.
+* Only `COMPLETE` payments are processed.
+* Invalid payloads return `400`.
+* Optional Redis-based rate limiting (token bucket approach).
+
+---
+
+## Local Setup
+
+1. Copy environment variables:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Start system:
+
+   ```bash
+   docker compose up --build
+   ```
+
+3. Test API:
+
+   * `POST /payments`
+
 4. Metrics:
-   - `GET http://localhost:3000/metrics`
 
-## Testing
+   * `GET /metrics`
 
-- Unit tests:
-  - Payload validation
-  - Producer publish logic (mock Kafka)
-  - Worker idempotency logic (mock DB layer)
-- Integration tests (recommended):
-  - Bring up Docker Compose, run migrations, produce messages, and assert balances.
-- Concurrent/idempotency testing:
-  - Send the same `transaction_reference` many times concurrently and assert only one payment row exists and balance updates once.
+---
 
-## Load testing approach
+## Testing Strategy
 
-- Use k6 or artillery to drive `POST /payments` at 1,600+ RPS.
-- Validate:
-  - API stays under low p95 latency and returns `202`.
-  - Kafka lag remains bounded.
-  - Worker throughput matches ingress.
-  - Postgres CPU/IO and connection pool saturation remain within limits.
+### Unit Tests
+
+* Payload validation
+* Kafka producer logic (mocked)
+* Worker idempotency logic
+
+### Integration Tests
+
+* Full Docker Compose environment
+* Migrations + Kafka + DB flow validation
+
+### Concurrency Tests
+
+* Send identical `transaction_reference` concurrently.
+* Verify:
+
+  * Single DB row created
+  * Single balance update applied
+
+---
+
+## Load Testing
+
+* Tools: k6 or artillery
+* Target: 1,600+ RPS on `/payments`
+
+### Validation Metrics
+
+* Stable API latency (p95)
+* Kafka lag bounded
+* Worker throughput matches ingestion rate
+* Postgres resource stability
+
+---
 
 ## Tradeoffs
 
-- In-process retry/backoff is simple and fast, but does not provide delayed retries across restarts. For production, consider adding a dedicated retry topic and a delayed reprocessor.
-- Best-effort Redis ingestion de-dup is an optimization, not a correctness mechanism.
+* In-process retry logic does not persist across restarts.
+* Redis deduplication is an optimization, not a correctness guarantee.
+* System prioritizes correctness and stability over exactly-once delivery semantics.

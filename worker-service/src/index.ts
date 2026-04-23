@@ -144,7 +144,11 @@ async function main() {
   await initRedis();
 
   const consumer = await createConsumer(kafka, "payments-worker");
-  const dlqProducer = await createProducer(kafka);
+  const dlqProducer = await createProducer(kafka, {
+    maxRetries: env.KAFKA_PRODUCER_MAX_RETRIES,
+    initialRetryTimeMs: env.KAFKA_PRODUCER_BASE_BACKOFF_MS,
+    maxRetryTimeMs: 2000,
+  });
 
   await consumer.subscribe({
     topic: env.KAFKA_PAYMENTS_TOPIC,

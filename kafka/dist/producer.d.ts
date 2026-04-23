@@ -1,5 +1,7 @@
 import type { Kafka } from "kafkajs";
 export type ProducerConfig = {
-    topic: string;
+    maxRetries?: number;
+    initialRetryTimeMs?: number;
+    maxRetryTimeMs?: number;
 };
-export declare function createProducer(kafka: Kafka): Promise<import("kafkajs").Producer>;
+export declare function createProducer(kafka: Kafka, cfg?: ProducerConfig): Promise<import("kafkajs").Producer>;

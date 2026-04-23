@@ -65,6 +65,38 @@ app.use((req, res, next) => {
 
 let redisClient: ReturnType<typeof createClient> | null = null;
 
+let producerInflight = 0;
+let producerQueueDepth = 0;
+
+async function sleep(ms: number) {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+async function sendWithRetry(
+  producer: Awaited<ReturnType<typeof createProducer>>,
+  args: Parameters<typeof producer.send>[0],
+) {
+  let attempt = 0;
+  while (true) {
+    try {
+      producerInflight += 1;
+      await producer.send(args);
+      return;
+    } catch (err) {
+      attempt += 1;
+      if (attempt > env.KAFKA_PRODUCER_MAX_RETRIES) throw err;
+      const backoff = Math.min(
+        2000,
+        env.KAFKA_PRODUCER_BASE_BACKOFF_MS * 2 ** attempt,
+      );
+      logger.warn({ attempt, backoff, err }, "kafka_produce_retry");
+      await sleep(backoff);
+    } finally {
+      producerInflight -= 1;
+    }
+  }
+}
+
 async function initRedis() {
   if (!env.REDIS_URL) return;
   const client = createClient({ url: env.REDIS_URL });
@@ -81,7 +113,11 @@ const kafka = createKafka(
 
 async function main() {
   await initRedis();
-  const producer = await createProducer(kafka);
+  const producer = await createProducer(kafka, {
+    maxRetries: env.KAFKA_PRODUCER_MAX_RETRIES,
+    initialRetryTimeMs: env.KAFKA_PRODUCER_BASE_BACKOFF_MS,
+    maxRetryTimeMs: 2000,
+  });
 
   app.get("/healthz", (_req, res) => res.status(200).json({ ok: true }));
 
@@ -100,6 +136,10 @@ async function main() {
   });
 
   app.post("/payments", async (req, res) => {
+    if (producerQueueDepth >= env.KAFKA_PRODUCER_QUEUE_MAX) {
+      return res.status(503).json({ error: "kafka_backpressure" });
+    }
+
     const parsed = PaymentNotificationSchema.safeParse(req.body);
     if (!parsed.success) {
       return res
@@ -120,18 +160,26 @@ async function main() {
       }
     }
 
-    await producer.send({
-      topic: env.KAFKA_PAYMENTS_TOPIC,
-      messages: [
-        {
-          key: event.customerId,
-          value: JSON.stringify(event),
-          headers: { schema: Buffer.from("payment_received_v1") },
-        },
-      ],
-      acks: -1,
-      timeout: 10_000,
-    });
+    producerQueueDepth += 1;
+    try {
+      await sendWithRetry(producer, {
+        topic: env.KAFKA_PAYMENTS_TOPIC,
+        messages: [
+          {
+            key: event.customerId,
+            value: JSON.stringify(event),
+            headers: { schema: Buffer.from("payment_received_v1") },
+          },
+        ],
+        acks: -1,
+        timeout: 10_000,
+      });
+    } catch (err) {
+      logger.error({ err }, "kafka_produce_failed");
+      return res.status(503).json({ error: "kafka_unavailable" });
+    } finally {
+      producerQueueDepth -= 1;
+    }
 
     return res.status(202).json({ accepted: true });
   });

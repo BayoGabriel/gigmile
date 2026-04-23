@@ -3,8 +3,8 @@ export declare const PaymentStatus: z.ZodLiteral<"COMPLETE">;
 export declare const PaymentNotificationSchema: z.ZodObject<{
     customer_id: z.ZodString;
     payment_status: z.ZodLiteral<"COMPLETE">;
-    transaction_amount: z.ZodEffects<z.ZodString, bigint, string>;
-    transaction_date: z.ZodEffects<z.ZodEffects<z.ZodString, Date, string>, Date, string>;
+    transaction_amount: z.ZodEffects<z.ZodEffects<z.ZodString, bigint, string>, bigint, string>;
+    transaction_date: z.ZodEffects<z.ZodEffects<z.ZodEffects<z.ZodString, string, string>, Date, string>, Date, string>;
     transaction_reference: z.ZodString;
 }, "strip", z.ZodTypeAny, {
     customer_id: string;
