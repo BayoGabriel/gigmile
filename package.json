@@ -1,0 +1,20 @@
+{
+  "name": "gigmile-payments-platform",
+  "private": true,
+  "workspaces": [
+    "api-service",
+    "worker-service",
+    "shared",
+    "database",
+    "kafka"
+  ],
+  "scripts": {
+    "build": "npm run -w shared build && npm run -w kafka build && npm run -w database build && npm run -w api-service build && npm run -w worker-service build",
+    "dev": "npm run -ws dev",
+    "test": "npm run -ws test",
+    "lint": "npm run -ws lint"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

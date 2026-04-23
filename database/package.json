@@ -1,0 +1,26 @@
+{
+  "name": "@gigmile/database",
+  "version": "1.0.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json -w",
+    "migrate:up": "node dist/migrate.js up",
+    "migrate:down": "node dist/migrate.js down",
+    "test": "vitest run",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "pg": "^8.13.1",
+    "pino": "^9.6.0",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.10",
+    "@types/node": "^20.17.12",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8",
+    "eslint": "^9.17.0"
+  }
+}
